@@ -1,5 +1,5 @@
 
-name: Prepare APK Patch
+name: Build Patched APK
 
 on:
   workflow_dispatch:
@@ -8,25 +8,20 @@ permissions:
   contents: read
 
 jobs:
-  prepare:
+  build:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - name: Download release files
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release download v1 \
-            --repo phap2011gg-glitch/obb-patcher \
-            --pattern "LobotomyCorp-v1.0.7-universal.apk"
+            --repo phap2011gg-glitch/obb-patcher
 
-          gh release download v1 \
-            --repo phap2011gg-glitch/obb-patcher \
-            --pattern "main.1.com.projectmoon.lobotomycorp.obb"
-
-      - name: Upload files
-        uses: actions/upload-artifact@v4
-        with:
-          name: original-game-files
-          path: |
-            LobotomyCorp-v1.0.7-universal.apk
-            main.1.com.projectmoon.lobotomycorp.obb
+      - name: Check APK tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apktool apksigner openjdk-17-jdk
+          apktool --version
