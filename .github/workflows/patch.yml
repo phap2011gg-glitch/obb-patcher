@@ -1,5 +1,5 @@
 
-name: Build Patched Lobotomy Corporation APK
+name: Rebuild Lobotomy Corporation APK
 
 on:
   workflow_dispatch:
@@ -8,11 +8,11 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  rebuild:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Set up Java
@@ -21,10 +21,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android build tools
+      - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y apktool zip unzip wget
+          sudo apt-get install -y apktool wget unzip zip python3
+
           mkdir -p "$HOME/android-sdk/cmdline-tools"
 
           wget -q \
@@ -32,6 +33,7 @@ jobs:
             -O tools.zip
 
           unzip -q tools.zip -d "$HOME/android-sdk/cmdline-tools"
+
           mv "$HOME/android-sdk/cmdline-tools/cmdline-tools" \
              "$HOME/android-sdk/cmdline-tools/latest"
 
@@ -52,11 +54,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-      - name: Decode APK
+      - name: Decode original APK
         run: |
-          apktool d LobotomyCorp-v1.0.7-universal.apk -o decoded -f
+          apktool d \
+            LobotomyCorp-v1.0.7-universal.apk \
+            -o decoded \
+            -f
 
-      - name: Add launcher and internet permission
+      - name: Preserve launcher and modify manifest
         run: |
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
@@ -65,72 +70,117 @@ jobs:
           tree = ET.parse(path)
           root = tree.getroot()
 
-          ns_uri = "http://schemas.android.com/apk/res/android"
-          ET.register_namespace("android", ns_uri)
-          ns = "{" + ns_uri + "}"
+          A = "{http://schemas.android.com/apk/res/android}"
+          package = root.get("package")
+
+          if package != "com.projectmoon.lobotomycorp":
+              raise SystemExit("Unexpected package: " + str(package))
+
+          app = root.find("application")
+          if app is None:
+              raise SystemExit("Application element missing")
+
+          launcher = None
+
+          for element in list(app):
+              if element.tag not in ("activity", "activity-alias"):
+                  continue
+
+              for intent in element.findall("intent-filter"):
+                  actions = [
+                      x.get(A + "name")
+                      for x in intent.findall("action")
+                  ]
+                  categories = [
+                      x.get(A + "name")
+                      for x in intent.findall("category")
+                  ]
+
+                  if (
+                      "android.intent.action.MAIN" in actions
+                      and "android.intent.category.LAUNCHER" in categories
+                  ):
+                      launcher = element
+                      app.remove(element)
+                      element.remove(intent)
+                      app.append(element)
+                      break
+
+              if launcher is not None:
+                  break
+
+          if launcher is None:
+              raise SystemExit("Original launcher not found")
+
+          target = (
+              launcher.get(A + "targetActivity")
+              if launcher.tag == "activity-alias"
+              else launcher.get(A + "name")
+          )
+
+          if not target:
+              raise SystemExit("Original launcher target missing")
+
+          if target.startswith("."):
+              target = package + target
+          elif "." not in target:
+              target = package + "." + target
+
+          with open("launcher.txt", "w") as f:
+              f.write(target)
 
           permission = "android.permission.INTERNET"
 
           if not any(
-              e.tag == "uses-permission"
-              and e.get(ns + "name") == permission
-              for e in root
+              x.tag == "uses-permission"
+              and x.get(A + "name") == permission
+              for x in root
           ):
               ET.SubElement(
                   root,
                   "uses-permission",
-                  {ns + "name": permission}
+                  {A + "name": permission}
               )
 
-          app = root.find("application")
-          if app is None:
-              raise RuntimeError("Application element missing")
-
-          for old in list(app):
-              if old.tag != "activity":
-                  continue
-
-              for filt in old.findall("intent-filter"):
-                  has_main = any(
-                      action.get(ns + "name") ==
-                      "android.intent.action.MAIN"
-                      for action in filt.findall("action")
-                  )
-                  if has_main:
-                      app.remove(old)
-                      break
-
-          activity = ET.SubElement(
+          setup = ET.SubElement(
               app,
               "activity",
               {
-                  ns + "name": ".SetupActivity",
-                  ns + "exported": "true"
+                  A + "name": ".SetupActivity",
+                  A + "exported": "true"
               }
           )
 
-          intent = ET.SubElement(activity, "intent-filter")
+          intent = ET.SubElement(setup, "intent-filter")
 
           ET.SubElement(
               intent,
               "action",
-              {ns + "name": "android.intent.action.MAIN"}
+              {A + "name": "android.intent.action.MAIN"}
           )
 
           ET.SubElement(
               intent,
               "category",
-              {ns + "name": "android.intent.category.LAUNCHER"}
+              {A + "name": "android.intent.category.LAUNCHER"}
+          )
+
+          ET.register_namespace(
+              "android",
+              "http://schemas.android.com/apk/res/android"
           )
 
           tree.write(path, encoding="utf-8", xml_declaration=True)
+          print("Original launcher:", target)
           PY
 
-      - name: Create downloader activity
+      - name: Create OBB downloader
         run: |
+          TARGET="$(cat launcher.txt)"
+
           mkdir -p work/src/com/projectmoon/lobotomycorp
 
-          cat > work/src/com/projectmoon/lobotomycorp/SetupActivity.java <<'JAVA'
+          cat > work/src/com/projectmoon/lobotomycorp/SetupActivity.java <<JAVA
           package com.projectmoon.lobotomycorp;
 
           import android.app.Activity;
@@ -144,12 +194,15 @@ jobs:
           import java.net.URL;
 
           public class SetupActivity extends Activity {
+
               private static final String OBB =
                   "main.1.com.projectmoon.lobotomycorp.obb";
 
-              private static final String URL_OBB =
+              private static final String DOWNLOAD =
                   "https://github.com/phap2011gg-glitch/obb-patcher/releases/download/v1/"
                   + OBB;
+
+              private static final String GAME_ACTIVITY = "$TARGET";
 
               private TextView status;
 
@@ -158,88 +211,94 @@ jobs:
                   super.onCreate(state);
 
                   status = new TextView(this);
-                  status.setText("Downloading game files...");
                   status.setTextSize(18);
                   status.setPadding(32, 64, 32, 32);
+                  status.setText("Preparing game files...");
                   setContentView(status);
 
-                  new Thread(() -> {
-                      try {
-                          File dir = getObbDir();
+                  new Thread(() -> prepare()).start();
+              }
 
-                          if (!dir.exists() && !dir.mkdirs()) {
-                              throw new Exception("Cannot create OBB folder");
-                          }
+              private void prepare() {
+                  try {
+                      File directory = getObbDir();
 
-                          File output = new File(dir, OBB);
-
-                          if (!output.exists() || output.length() == 0) {
-                              HttpURLConnection connection =
-                                  (HttpURLConnection)
-                                  new URL(URL_OBB).openConnection();
-
-                              connection.setConnectTimeout(30000);
-                              connection.setReadTimeout(60000);
-                              connection.connect();
-
-                              if (connection.getResponseCode() != 200) {
-                                  throw new Exception(
-                                      "HTTP " + connection.getResponseCode()
-                                  );
-                              }
-
-                              File temp = new File(dir, OBB + ".part");
-
-                              try (
-                                  InputStream in = connection.getInputStream();
-                                  FileOutputStream out =
-                                      new FileOutputStream(temp)
-                              ) {
-                                  byte[] buffer = new byte[1024 * 1024];
-                                  int count;
-
-                                  while ((count = in.read(buffer)) != -1) {
-                                      out.write(buffer, 0, count);
-                                  }
-
-                                  out.flush();
-                              } finally {
-                                  connection.disconnect();
-                              }
-
-                              if (!temp.renameTo(output)) {
-                                  throw new Exception("Cannot save OBB");
-                              }
-                          }
-
-                          runOnUiThread(() -> {
-                              status.setText("Starting game...");
-
-                              Intent launch = getPackageManager()
-                                  .getLaunchIntentForPackage(getPackageName());
-
-                              if (launch != null) {
-                                  launch.addFlags(
-                                      Intent.FLAG_ACTIVITY_CLEAR_TOP
-                                  );
-                                  startActivity(launch);
-                                  finish();
-                              } else {
-                                  status.setText("Game launcher not found");
-                              }
-                          });
-
-                      } catch (Exception e) {
-                          runOnUiThread(() ->
-                              status.setText("Error: " + e.getMessage())
-                          );
+                      if (!directory.exists() && !directory.mkdirs()) {
+                          throw new Exception("Cannot create OBB directory");
                       }
-                  }).start();
+
+                      File output = new File(directory, OBB);
+
+                      if (!output.exists() || output.length() == 0) {
+                          File temporary = new File(directory, OBB + ".part");
+
+                          HttpURLConnection connection =
+                              (HttpURLConnection)
+                              new URL(DOWNLOAD).openConnection();
+
+                          connection.setConnectTimeout(30000);
+                          connection.setReadTimeout(120000);
+                          connection.setInstanceFollowRedirects(true);
+                          connection.connect();
+
+                          if (connection.getResponseCode() != 200) {
+                              throw new Exception(
+                                  "HTTP " + connection.getResponseCode()
+                              );
+                          }
+
+                          try (
+                              InputStream input = connection.getInputStream();
+                              FileOutputStream stream =
+                                  new FileOutputStream(temporary)
+                          ) {
+                              byte[] buffer = new byte[1024 * 1024];
+                              int count;
+
+                              while ((count = input.read(buffer)) != -1) {
+                                  stream.write(buffer, 0, count);
+                              }
+
+                              stream.flush();
+                          } finally {
+                              connection.disconnect();
+                          }
+
+                          if (!temporary.renameTo(output)) {
+                              throw new Exception("Could not save OBB");
+                          }
+                      }
+
+                      runOnUiThread(() -> {
+                          status.setText("Starting game...");
+
+                          try {
+                              Intent game = new Intent();
+                              game.setClassName(
+                                  getPackageName(),
+                                  GAME_ACTIVITY
+                              );
+
+                              startActivity(game);
+                              finish();
+
+                          } catch (Exception e) {
+                              status.setText(
+                                  "Game launch failed: " + e.getMessage()
+                              );
+                          }
+                      });
+
+                  } catch (Exception e) {
+                      runOnUiThread(() ->
+                          status.setText("Setup failed: " + e.getMessage())
+                      );
+                  }
               }
           }
           JAVA
 
-      - name: Compile and convert downloader to DEX
+      - name: Compile Java and generate DEX
         run: |
           mkdir -p work/classes work/dex
 
@@ -256,13 +315,22 @@ jobs:
             --output work/dex \
             $(find work/classes -name '*.class')
 
+          test -s work/dex/classes.dex
+
           cp work/dex/classes.dex decoded/classes2.dex
 
-      - name: Rebuild APK
+      - name: Rebuild APK with AAPT2
         run: |
-          apktool b decoded -o unsigned.apk
+          apktool b decoded \
+            --use-aapt2 \
+            -o unsigned.apk
 
-      - name: Sign APK
+          test -s unsigned.apk
+
+          echo "APK rebuilt successfully"
+          ls -lh unsigned.apk
+
+      - name: Align and sign APK
         run: |
           keytool -genkeypair \
             -keystore signing.jks \
@@ -272,7 +340,7 @@ jobs:
             -keyalg RSA \
             -keysize 2048 \
             -validity 10000 \
-            -dname "CN=APK Patch"
+            -dname "CN=Lobotomy Corporation Patch"
 
           "$ANDROID_HOME/build-tools/34.0.0/zipalign" \
             -f -p 4 unsigned.apk aligned.apk
