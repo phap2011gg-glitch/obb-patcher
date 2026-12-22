@@ -1,5 +1,5 @@
 
-name: Build Patched APK
+name: Build Patched Lobotomy Corporation APK
 
 on:
   workflow_dispatch:
@@ -10,18 +10,254 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
 
-      - name: Download release files
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download original APK
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release download v1 \
-            --repo phap2011gg-glitch/obb-patcher
+            --repo phap2011gg-glitch/obb-patcher \
+            --pattern "LobotomyCorp-v1.0.7-universal.apk"
 
-      - name: Check APK tools
+      - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y apktool apksigner openjdk-17-jdk
-          apktool --version
+          sudo apt-get install -y apktool zip unzip
+          
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android build tools
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Decode original APK
+        run: |
+          apktool d LobotomyCorp-v1.0.7-universal.apk \
+            -o decoded -f
+
+      - name: Prepare patched launcher
+        run: |
+          mkdir -p work/src work/classes
+
+          cat > work/patch.py <<'PY'
+          import xml.etree.ElementTree as ET
+
+          p = "decoded/AndroidManifest.xml"
+          tree = ET.parse(p)
+          root = tree.getroot()
+
+          A = "{http://schemas.android.com/apk/res/android}"
+          app = root.find("application")
+
+          target = None
+          for activity in app.findall("activity"):
+              for filt in activity.findall("intent-filter"):
+                  actions = [x.get(A+"name") for x in filt.findall("action")]
+                  cats = [x.get(A+"name") for x in filt.findall("category")]
+                  if "android.intent.action.MAIN" in actions and \
+                     "android.intent.category.LAUNCHER" in cats:
+                      target = activity.get(A+"name")
+                      activity.remove(filt)
+
+          if not target:
+              raise SystemExit("Original launcher activity not found")
+
+          if target.startswith("."):
+              target = root.get("package") + target
+          elif "." not in target:
+              target = root.get("package") + "." + target
+
+          print("Original launcher:", target)
+
+          permission = "android.permission.INTERNET"
+          if not any(x.get(A+"name") == permission
+                     for x in root.findall("uses-permission")):
+              ET.SubElement(root, "uses-permission", {A+"name": permission})
+
+          activity = ET.SubElement(app, "activity", {
+              A+"name": ".SetupActivity",
+              A+"exported": "true",
+              A+"theme": "@android:style/Theme.Material.Light.NoActionBar"
+          })
+
+          filt = ET.SubElement(activity, "intent-filter")
+          ET.SubElement(filt, "action", {
+              A+"name": "android.intent.action.MAIN"
+          })
+          ET.SubElement(filt, "category", {
+              A+"name": "android.intent.category.LAUNCHER"
+          })
+
+          tree.write(p, encoding="utf-8", xml_declaration=True)
+
+          with open("work/target.txt", "w") as f:
+              f.write(target)
+          PY
+
+          python3 work/patch.py
+
+      - name: Create download activity
+        run: |
+          TARGET="$(cat work/target.txt)"
+          mkdir -p work/src/com/projectmoon/lobotomycorp
+
+          cat > work/src/com/projectmoon/lobotomycorp/SetupActivity.java <<'JAVA'
+          package com.projectmoon.lobotomycorp;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.widget.*;
+          import android.content.Intent;
+          import java.io.*;
+          import java.net.*;
+
+          public class SetupActivity extends Activity {
+              TextView status;
+              ProgressBar progress;
+
+              final String url =
+                "https://github.com/phap2011gg-glitch/obb-patcher/releases/download/v1/main.1.com.projectmoon.lobotomycorp.obb";
+
+              final String target = "TARGET_CLASS";
+
+              public void onCreate(Bundle b) {
+                  super.onCreate(b);
+
+                  LinearLayout layout = new LinearLayout(this);
+                  layout.setOrientation(1);
+                  layout.setPadding(40, 60, 40, 40);
+
+                  status = new TextView(this);
+                  status.setText("Downloading game data...");
+                  layout.addView(status);
+
+                  progress = new ProgressBar(this, null,
+                      android.R.attr.progressBarStyleHorizontal);
+                  progress.setMax(100);
+                  layout.addView(progress);
+
+                  setContentView(layout);
+
+                  new Thread(() -> download()).start();
+              }
+
+              void download() {
+                  File dir = getObbDir();
+                  if (!dir.exists()) dir.mkdirs();
+
+                  File dest = new File(dir,
+                    "main.1.com.projectmoon.lobotomycorp.obb");
+                  File temp = new File(dir, "game.obb.tmp");
+
+                  try {
+                      if (!dest.exists() || dest.length() == 0) {
+                          HttpURLConnection c = (HttpURLConnection)
+                              new URL(url).openConnection();
+                          c.setConnectTimeout(30000);
+                          c.setReadTimeout(60000);
+                          c.connect();
+
+                          if (c.getResponseCode() != 200)
+                              throw new IOException("HTTP " + c.getResponseCode());
+
+                          long total = c.getContentLengthLong();
+                          long done = 0;
+
+                          try (InputStream in = c.getInputStream();
+                               OutputStream out = new FileOutputStream(temp)) {
+                              byte[] buf = new byte[65536];
+                              int n;
+                              while ((n = in.read(buf)) != -1) {
+                                  out.write(buf, 0, n);
+                                  done += n;
+                                  if (total > 0) {
+                                      final int percent =
+                                          (int)(done * 100 / total);
+                                      runOnUiThread(() ->
+                                          progress.setProgress(percent));
+                                  }
+                              }
+                          }
+                          c.disconnect();
+
+                          if (!temp.renameTo(dest))
+                              throw new IOException("Cannot save OBB");
+                      }
+
+                      runOnUiThread(() -> {
+                          status.setText("Starting game...");
+                          try {
+                              Intent i = new Intent();
+                              i.setClassName(this, target);
+                              startActivity(i);
+                              finish();
+                          } catch (Exception e) {
+                              status.setText("Launch failed: " + e);
+                          }
+                      });
+
+                  } catch (Exception e) {
+                      temp.delete();
+                      runOnUiThread(() ->
+                          status.setText("Download failed: " + e.getMessage()));
+                  }
+              }
+          }
+          JAVA
+
+          sed -i "s|TARGET_CLASS|$TARGET|" \
+            work/src/com/projectmoon/lobotomycorp/SetupActivity.java
+
+      - name: Compile downloader
+        run: |
+          SDK="$ANDROID_HOME"
+          javac -source 8 -target 8 \
+            -classpath "$SDK/platforms/android-35/android.jar" \
+            -d work/classes \
+            work/src/com/projectmoon/lobotomycorp/SetupActivity.java
+
+          "$SDK/build-tools/35.0.0/d8" \
+            --lib "$SDK/platforms/android-35/android.jar" \
+            --min-api 21 \
+            --output work/dex \
+            $(find work/classes -name "*.class")
+
+      - name: Rebuild and sign APK
+        run: |
+          apktool b decoded -o rebuilt.apk
+
+          cp work/dex/classes.dex classes2.dex
+          zip -q rebuilt.apk classes2.dex
+
+          keytool -genkeypair -v \
+            -keystore signing.keystore \
+            -alias patcher \
+            -keyalg RSA -keysize 2048 \
+            -validity 10000 \
+            -storepass android123 \
+            -keypass android123 \
+            -dname "CN=APK Patcher"
+
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" \
+            -p 4 rebuilt.apk aligned.apk
+
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
+            --ks signing.keystore \
+            --ks-pass pass:android123 \
+            --key-pass pass:android123 \
+            --out LobotomyCorp-Patched.apk aligned.apk
+
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify \
+            LobotomyCorp-Patched.apk
+
+      - name: Upload patched APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: LobotomyCorp-Patched
+          path: LobotomyCorp-Patched.apk
+          retention-days: 7
