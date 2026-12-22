@@ -1,4 +1,3 @@
-
 package com.projectmoon.lobotomycorp;
 
 import android.content.ContentProvider;
@@ -15,41 +14,7 @@ public final class ObbCopy extends ContentProvider {
 
     @Override
     public boolean onCreate() {
-        if (getContext() == null) return false;
-
-        File dir = getContext().getObbDir();
-        if (!dir.exists() && !dir.mkdirs()) return false;
-
-        File dest = new File(dir, OBB_NAME);
-        if (dest.isFile() && dest.length() > 0) return true;
-
-        File temp = new File(dir, OBB_NAME + ".tmp");
-
-        try (InputStream in = getContext().getAssets().open(OBB_NAME);
-             OutputStream out = new FileOutputStream(temp)) {
-
-            byte[] buffer = new byte[65536];
-            int n;
-            while ((n = in.read(buffer)) != -1) {
-                out.write(buffer, 0, n);
-            }
-
-            out.flush();
-
-            if (dest.exists() && !dest.delete())
-                throw new IOException("Cannot delete old OBB");
-
-            if (!temp.renameTo(dest))
-                throw new IOException("Cannot move OBB");
-
-            Log.i(TAG, "OBB copied successfully");
-            return true;
-
-        } catch (IOException e) {
-            Log.e(TAG, "OBB copy failed", e);
-            if (temp.exists()) temp.delete();
-            return false;
-        }
+        return true;
     }
 
     @Override
