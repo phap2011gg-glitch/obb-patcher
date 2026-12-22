@@ -11,26 +11,22 @@ jobs:
   prepare:
     runs-on: ubuntu-latest
     steps:
-      - name: Download APK
+      - name: Download release files
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          curl -fL -H "Authorization: Bearer $GH_TOKEN" \
-          -o original.apk \
-          "https://github.com/phap2011gg-glitch/obb-patcher/releases/download/v1/LobotomyCorp-v1.0.7-universal.apk"
+          gh release download v1 \
+            --repo phap2011gg-glitch/obb-patcher \
+            --pattern "LobotomyCorp-v1.0.7-universal.apk"
 
-      - name: Download OBB
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          curl -fL -H "Authorization: Bearer $GH_TOKEN" \
-          -o game.obb \
-          "https://github.com/phap2011gg-glitch/obb-patcher/releases/download/v1/main.1.com.projectmoon.lobotomycorp.obb"
+          gh release download v1 \
+            --repo phap2011gg-glitch/obb-patcher \
+            --pattern "main.1.com.projectmoon.lobotomycorp.obb"
 
       - name: Upload files
         uses: actions/upload-artifact@v4
         with:
           name: original-game-files
           path: |
-            original.apk
-            game.obb
+            LobotomyCorp-v1.0.7-universal.apk
+            main.1.com.projectmoon.lobotomycorp.obb
